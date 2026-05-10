@@ -45,7 +45,7 @@ The system supports JWT auth, multi-company membership, company-scoped transacti
 
    The Postgres container itself (`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`) is configured separately inside `docker-compose.yml` and is **not** an app-level setting. If you change those values there, update `DATABASE_URL` in `.env` to match.
 
-   > ⚠️ **Production note:** the JWT secret fallbacks are dev conveniences only. In any non-local environment, real secrets must be supplied via environment variables (and ideally validated at boot with a schema like `joi` or Zod).
+   > ⚠️ **Production note:** the JWT secret fallbacks are dev conveniences only. In any non-local environment, real secrets must be supplied via environment variables.
 
 3. **Start PostgreSQL**
 
@@ -192,17 +192,6 @@ Folder layout (`src/`):
 - `app.module.ts` — composition root (`ConfigModule`, feature modules)
 - `main.ts` — bootstrap + global `ValidationPipe`
 
-### Required by the brief
-
-| Area              | Decision driven by the brief                                              |
-| ----------------- | ------------------------------------------------------------------------- |
-| Stack             | Node + JWT auth + DB (Postgres preferred)                                 |
-| Multi-tenant      | Users belong to **multiple** companies → join table required              |
-| Transactions API  | Company-scoped create + list                                              |
-| Dashboard         | Total revenue and expenses → typed transactions (`REVENUE`, `EXPENSE`)    |
-
-These are not “my” design decisions; they are constraints. The interesting choices are below.
-
 ### My engineering choices
 
 1. **NestJS over plain Express**
@@ -216,52 +205,20 @@ These are not “my” design decisions; they are constraints. The interesting c
    - DB queries stay readable in TypeScript (e.g. `groupBy` in the dashboard).
    - Trade-off: very advanced queries may need `$queryRaw`. None required here.
 
-3. **Tenant safety via a single `assertMembership` primitive**
-   - All company-scoped endpoints (transactions, dashboard) call `CompaniesService.assertMembership(userId, companyId)` before reading or writing.
-   - Centralizes the rule so it can be unit-tested directly (it is).
-   - Trade-off: the rule has to be remembered for every new company-scoped endpoint. A guard like `CompanyMemberGuard` plus a `@CompanyId()` parameter decorator is the natural next step as the API grows.
-
-4. **DTOs + global `ValidationPipe` for input contracts**
-   - Class DTOs (`SignupDto`, `CreateTransactionDto`, etc.) describe the shape and rules of every request body.
-   - Global pipe runs them with `whitelist`, `forbidNonWhitelisted`, and `transform`. Unknown fields are rejected, query/body strings are coerced (e.g. `@Type(() => Number)`).
-   - Trade-off: stricter API contract — clients cannot send extra fields. This is intentional (avoids mass-assignment surprises) and is exercised by an explicit e2e test.
-
-5. **JWT access + refresh, header-based**
+3. **JWT access + refresh, header-based**
    - Access token (15m) + refresh token (7d), both signed.
    - Bearer token in `Authorization` header → no cookie/CSRF surface to manage in this minimal API.
    - Trade-off: stateless tokens are simple but harder to revoke instantly. Production hardening would add refresh-token rotation, server-side revocation, and rate limiting on `/auth/login` and `/auth/signup`.
 
-6. **`AuthGuard('jwt')` directly, no custom guard wrapper**
-   - The earlier code had a one-line `JwtAuthGuard extends AuthGuard('jwt')`. It was removed because it added a layer without functionality at the current scope.
-   - Trade-off: when extension is needed (custom error message, role checks layered on top), adding a named guard back is a small refactor.
-
-7. **Deterministic e2e tests via reset + reseed**
+4. **Deterministic e2e tests via reset + reseed**
    - Each e2e test calls `resetDatabase` (FK-safe `deleteMany` order) and re-inserts a fixed dataset, so assertions like `totalRevenue: 4150` can be hard-coded with confidence.
-   - Trade-off: assumes `DATABASE_URL` points at a dev/test database. A separate `.env.test` would be the clean production-grade setup.
+   - Trade-off: the reset is unconditional. It trusts whatever `DATABASE_URL` is in the environment and will happily wipe a dev, staging, or prod database if the URL is wrong — `deleteMany` succeeds either way, so the mistake is silent and the suite still reports green. A dedicated `.env.test`, a separate Postgres DB, and a name-check guard inside `resetDatabase` (e.g. refuse to run unless the DB name ends in `_test`) would close that hole.
 
-8. **Thin controllers, business logic in services**
-   - Controllers only resolve HTTP inputs (`@Body()`, `@Param()`, `@CurrentUser()`) and delegate.
-   - All rules (membership, validation post-pipe, persistence) live in services.
-   - Trade-off: a small amount of indirection for very simple endpoints, paid back as soon as a rule needs to be reused (e.g., `assertMembership` is consumed by both transactions and dashboard).
+### Some of what I would do next
 
-### Cross-cutting trade-off summary
-
-| Choice                                  | Upside                                | Cost / risk                                     | Production next step                                              |
-| --------------------------------------- | ------------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------- |
-| JWT in `Authorization` header           | Simple, stateless, no CSRF surface    | Hard to revoke instantly                        | Refresh-token rotation, server-side revocation list               |
-| Prisma                                  | Fast iteration, type safety           | Edge cases need raw SQL                         | `$queryRaw` for advanced reports / stored procs                   |
-| `assertMembership` in service           | Centralized, easy to test             | Must remember per new endpoint                  | `CompanyMemberGuard` + `@CompanyId()` parameter decorator         |
-| Global `ValidationPipe` strict mode     | Clean API contracts                   | Less forgiving to client typos                  | OpenAPI/Swagger so the contract is published                      |
-| DB-wipe-and-reseed e2e                  | Deterministic assertions              | Assumes a test database                         | Dedicated `.env.test` and a separate Postgres schema/db           |
-| No custom guard wrapper                 | Less indirection                      | Future extension needs a small refactor         | Reintroduce `JwtAuthGuard` when adding roles or audit metadata    |
-
-### What I would build next given more time
-
-- Roles beyond membership (e.g. only `OWNER` can rename or invite).
-- `PATCH /companies/:id` and richer transaction filtering (date range, type).
+- Invite to company functionality.
 - Pagination on `GET .../transactions`.
-- Global exception filter for a consistent error JSON shape.
-- OpenAPI/Swagger and a structured logger with `requestId` + `userId`.
+- Performance testing with a bigger database seed.
 
 ---
 
