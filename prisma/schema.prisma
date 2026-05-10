@@ -1,0 +1,63 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum MembershipRole {
+  OWNER
+  MEMBER
+}
+
+enum TransactionType {
+  REVENUE
+  EXPENSE
+}
+
+model User {
+  id           String         @id @default(uuid())
+  email        String         @unique
+  passwordHash String
+  createdAt    DateTime       @default(now())
+  memberships  Membership[]
+  transactions Transaction[]  @relation("CreatedTransactions")
+  ownedCompanies Company[]    @relation("OwnedCompanies")
+}
+
+model Company {
+  id           String         @id @default(uuid())
+  name         String
+  ownerId      String
+  owner        User           @relation("OwnedCompanies", fields: [ownerId], references: [id])
+  createdAt    DateTime       @default(now())
+  memberships  Membership[]
+  transactions Transaction[]
+}
+
+model Membership {
+  id        String         @id @default(uuid())
+  userId    String
+  companyId String
+  role      MembershipRole @default(MEMBER)
+  createdAt DateTime       @default(now())
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  company   Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, companyId])
+}
+
+model Transaction {
+  id          String          @id @default(uuid())
+  companyId   String
+  type        TransactionType
+  amount      Decimal         @db.Decimal(12, 2)
+  description String?
+  occurredAt  DateTime
+  createdBy   String
+  createdAt   DateTime        @default(now())
+  company     Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  creator     User            @relation("CreatedTransactions", fields: [createdBy], references: [id], onDelete: Cascade)
+}
